@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Control de Luz ESP8266 (MQTT)</title>
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      background: #f4f6f9;
+      color: #222;
+      display: flex;
+      justify-content: center;
+      padding: 24px;
+      margin: 0;
+    }
+    .card {
+      background: #fff;
+      border: 1px solid #ddd;
+      border-radius: 10px;
+      padding: 20px;
+      width: 100%;
+      max-width: 420px;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.06);
+    }
+    h2 { margin-top: 0; font-size: 1.25rem; }
+    label { display: block; font-size: 0.9rem; margin-top: 10px; font-weight: bold; }
+    input {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 8px 10px;
+      margin-top: 4px;
+      border: 1px solid #ccc;
+      border-radius: 6px;
+    }
+    button {
+      margin-top: 14px;
+      padding: 10px 16px;
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 0.95rem;
+    }
+    .btn-connect { background: #1d4ed8; color: #fff; width: 100%; }
+    .btn-on { background: #16a34a; color: #fff; }
+    .btn-off { background: #dc2626; color: #fff; }
+    .btn-clear { background: #e5e7eb; color: #111; margin-left: 8px; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .status {
+      margin-top: 14px;
+      padding: 10px;
+      border-radius: 6px;
+      background: #f3f4f6;
+      font-size: 0.9rem;
+    }
+    .controls { display: flex; gap: 10px; margin-top: 14px; }
+    .controls button { flex: 1; margin-top: 0; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>Control de Luz ESP8266</h2>
+
+    <form id="mqtt-form">
+      <label for="host">Broker WSS (ej. wss://xxxx.s1.eu.hivemq.cloud)</label>
+      <input id="host" type="text" required placeholder="wss://tu-cluster.hivemq.cloud" />
+
+      <label for="port">Puerto WebSockets TLS (ej. 8884)</label>
+      <input id="port" type="number" required value="8884" />
+
+      <label for="username">Usuario MQTT</label>
+      <input id="username" type="text" required autocomplete="username" />
+
+      <label for="password">Contraseña MQTT</label>
+      <input id="password" type="password" required autocomplete="current-password" />
+
+      <label for="topic">Topic de control</label>
+      <input id="topic" type="text" required value="esp8266/luz/estado" />
+
+      <button type="submit" class="btn-connect" id="btn-conectar">Conectar</button>
+    </form>
+
+    <div class="controls">
+      <button type="button" class="btn-on" id="btn-encender" disabled>Encender (1)</button>
+      <button type="button" class="btn-off" id="btn-apagar" disabled>Apagar (0)</button>
+    </div>
+
+    <div class="status" id="estado-conexion">Estado: Desconectado</div>
+
+    <div style="margin-top: 12px; font-size: 0.85rem;">
+      <span>Último mensaje: <strong id="ultimo-msg">-</strong></span>
+      <button type="button" class="btn-clear" id="btn-borrar">Borrar datos guardados</button>
+    </div>
+  </div>
+
+  <script>
+    const STORAGE_KEY = "esp8266_mqtt_config_v1";
+    let client = null;
+
+    const el = {
+      form: document.getElementById("mqtt-form"),
+      host: document.getElementById("host"),
+      port: document.getElementById("port"),
+      username: document.getElementById("username"),
+      password: document.getElementById("password"),
+      topic: document.getElementById("topic"),
+      btnConectar: document.getElementById("btn-conectar"),
+      btnEncender: document.getElementById("btn-encender"),
+      btnApagar: document.getElementById("btn-apagar"),
+      btnBorrar: document.getElementById("btn-borrar"),
+      estado: document.getElementById("estado-conexion"),
+      ultimoMsg: document.getElementById("ultimo-msg")
+    };
+
+    function cargarGuardados() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return;
+        const data = JSON.parse(raw);
+        if (data.host) el.host.value = data.host;
+        if (data.port) el.port.value = data.port;
+        if (data.username) el.username.value = data.username;
+        if (data.password) el.password.value = data.password;
+        if (data.topic) el.topic.value = data.topic;
+      } catch (e) {
+        console.warn("No se pudo leer localStorage:", e);
+      }
+    }
+
+    function setConectado(conectado) {
+      el.btnEncender.disabled = !conectado;
+      el.btnApagar.disabled = !conectado;
+    }
+
+    function conectarMQTT(cfg) {
+      if (client) {
+        client.end(true);
+        client = null;
+      }
+
+      const url = `${cfg.host.replace(/\/+$/, "")}:${cfg.port}/mqtt`;
+      const clientId = "web_esp8266_" + Math.random().toString(16).slice(2, 10);
+
+      el.estado.textContent = "Estado: Conectando...";
+      setConectado(false);
+
+      client = mqtt.connect(url, {
+        clientId,
+        username: cfg.username,
+        password: cfg.password,
+        clean: true,
+        reconnectPeriod: 4000
+      });
+
+      client.on("connect", () => {
+        el.estado.textContent = `Estado: Conectado a ${cfg.topic}`;
+        setConectado(true);
+        client.subscribe(cfg.topic, { qos: 1 }, (err) => {
+          if (err) {
+            el.estado.textContent = "Estado: Conectado, error al suscribir";
+          }
+        });
+      });
+
+      client.on("message", (topic, payload) => {
+        if (topic === cfg.topic) {
+          el.ultimoMsg.textContent = payload.toString();
+        }
+      });
+
+      client.on("reconnect", () => {
+        el.estado.textContent = "Estado: Reconectando...";
+        setConectado(false);
+      });
+
+      client.on("error", (err) => {
+        el.estado.textContent = `Estado: Error (${err.message || "conexión"})`;
+        setConectado(false);
+      });
+
+      client.on("close", () => {
+        setConectado(false);
+      });
+    }
+
+    function enviarEstado(valor) {
+      const topic = el.topic.value.trim();
+      if (!client || !client.connected || !topic) return;
+      client.publish(topic, valor, { qos: 1, retain: true });
+    }
+
+    el.form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const cfg = {
+        host: el.host.value.trim(),
+        port: el.port.value.trim(),
+        username: el.username.value.trim(),
+        password: el.password.value,
+        topic: el.topic.value.trim()
+      };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
+      conectarMQTT(cfg);
+    });
+
+    el.btnEncender.addEventListener("click", () => enviarEstado("1"));
+    el.btnApagar.addEventListener("click", () => enviarEstado("0"));
+
+    el.btnBorrar.addEventListener("click", () => {
+      localStorage.removeItem(STORAGE_KEY);
+      el.username.value = "";
+      el.password.value = "";
+      el.estado.textContent = "Estado: Credenciales borradas del navegador";
+    });
+
+    cargarGuardados();
+  </script>
+</body>
+</html>
